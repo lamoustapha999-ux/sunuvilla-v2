@@ -15,6 +15,8 @@ import { ExpiredScreen } from '@/screens/ExpiredScreen';
 import { PatronDashboard } from '@/screens/PatronDashboard';
 import { BottomNav } from '@/components/BottomNav';
 import { isPatronIdentifier } from '@/lib/config';
+import { fetchWithCache, initConnectionListeners, subscribeConnection, type ConnectionState } from '@/lib/offlineQueue';
+import { cacheGet, cachePut } from '@/lib/offlineCache';
 import { Dashboard } from '@/screens/Dashboard';
 import { LogementsScreen } from '@/screens/LogementsScreen';
 import { ReservationsScreen } from '@/screens/ReservationsScreen';
@@ -55,6 +57,8 @@ export default function App() {
   const [profileError, setProfileError] = useState(false);
   const [accessStatus, setAccessStatus] = useState<'active' | 'expired' | 'suspended'>('active');
   const [demoMode, setDemoMode] = useState(false);
+  const [connState, setConnState] = useState<ConnectionState>(navigator.onLine ? 'online' : 'offline');
+  const [pendingOps, setPendingOps] = useState(0);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
@@ -71,12 +75,34 @@ export default function App() {
       }
     });
 
-    return () => sub.subscription.unsubscribe();
+    const stopConnection = initConnectionListeners();
+    const unsub = subscribeConnection((s, pending) => {
+      setConnState(s);
+      setPendingOps(pending);
+    });
+
+    return () => {
+      sub.subscription.unsubscribe();
+      stopConnection();
+      unsub();
+    };
   }, []);
 
   const loadProfile = useCallback(async () => {
     if (!session) {
       setProfile(null);
+      return;
+    }
+    // Hors-ligne : profil depuis le cache local
+    if (!navigator.onLine) {
+      const cached = await cacheGet<Profile>(`${session.user.id}:profile`);
+      if (cached) {
+        setProfile(cached);
+        setAccessStatus(computeAccessStatus(cached));
+        setProfileError(false);
+      } else {
+        setProfileError(true);
+      }
       return;
     }
     const { data, error } = await supabase
@@ -102,6 +128,7 @@ export default function App() {
       }
       p = created as Profile;
     }
+    void cachePut(`${session.user.id}:profile`, p);
     setProfileError(false);
     setProfile(p);
     setAccessStatus(computeAccessStatus(p));
@@ -114,26 +141,25 @@ export default function App() {
   const loadAll = useCallback(async () => {
     if (!session) return;
     setRefreshing(true);
-    const [v, r, e, c, p, a] = await Promise.all([
-      supabase.from('villas').select('*').order('created_at', { ascending: true }),
-      supabase.from('reservations').select('*').order('created_at', { ascending: false }),
-      supabase.from('electricity_readings').select('*').order('created_at', { ascending: false }),
-      supabase.from('cleaning_tasks').select('*').order('created_at', { ascending: false }),
-      supabase.from('profiles').select('id, phone, subscription_status, trial_ends_at, subscription_ends_at, is_admin, passe_temps, created_at').eq('id', session.user.id).maybeSingle(),
-      supabase.from('activity_log').select('*').order('created_at', { ascending: false }),
+    const uid = session.user.id;
+    const [v, r, e, c, a] = await Promise.all([
+      fetchWithCache<Villa>('villas', uid),
+      fetchWithCache<Reservation>('reservations', uid),
+      fetchWithCache<ElectricityReading>('electricity_readings', uid),
+      fetchWithCache<CleaningTask>('cleaning_tasks', uid),
+      navigator.onLine
+        ? supabase.from('activity_log').select('*').order('created_at', { ascending: false }).then((res) => ({ data: res.data ?? [], fromCache: false }))
+        : Promise.resolve({ data: [] as ActivityLog[], fromCache: true }),
     ]);
-    if (v.data) setVillas(v.data as Villa[]);
-    if (r.data) setReservations(r.data as Reservation[]);
-    if (e.data) setReadings(e.data as ElectricityReading[]);
-    if (c.data) setCleaningTasks(c.data as CleaningTask[]);
-    if (a.data) setActivityLog(a.data as ActivityLog[]);
-    if (p.data) {
-      const pf = p.data as Profile;
-      setProfile(pf);
-      setAccessStatus(computeAccessStatus(pf));
-    }
+    setVillas(v.data.sort((x, y) => x.created_at.localeCompare(y.created_at)));
+    setReservations(r.data.sort((x, y) => y.created_at.localeCompare(x.created_at)));
+    setReadings(e.data.sort((x, y) => y.created_at.localeCompare(x.created_at)));
+    setCleaningTasks(c.data);
+    setActivityLog(a.data);
     setRefreshing(false);
-  }, [session]);
+    // Profil : rechargé séparément (peut venir du cache)
+    void loadProfile();
+  }, [session, loadProfile]);
 
   useEffect(() => {
     if (session && accessStatus === 'active') {

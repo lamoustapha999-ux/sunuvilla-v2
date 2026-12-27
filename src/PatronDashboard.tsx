@@ -522,7 +522,7 @@ export function PatronDashboard({ onDemoMode, demoMode }: PatronDashboardProps) 
               </button>
               <button
                 onClick={savePin}
-                disabled={pinBusy || pinNew.length !== 4 || (pinConfigured && pinOld.length !== 4)}
+                disabled={pinBusy || pinNew.length !== 4 || (pinConfigured === true && pinOld.length !== 4)}
                 className="rounded-xl bg-brand-700 text-white py-3 text-sm font-bold active:scale-[0.98] transition disabled:opacity-50"
               >
                 {pinBusy ? '…' : 'Enregistrer'}
