@@ -62,7 +62,8 @@ const statusLabels: Record<string, string> = {
 };
 
 export function ReservationsScreen({ villas, reservations, profile, activityLog, onChange }: ReservationsScreenProps) {
-  const [view, setView] = useState<'calendar' | 'list'>('calendar');
+  const [view, setView] = useState<'chambres' | 'calendar' | 'list'>('chambres');
+  const [roomFilter, setRoomFilter] = useState<'all' | 'libres' | 'clim' | 'ventilo'>('all');
   const [calMonth, setCalMonth] = useState(() => {
     const d = new Date();
     return new Date(d.getFullYear(), d.getMonth(), 1);
@@ -169,6 +170,23 @@ export function ReservationsScreen({ villas, reservations, profile, activityLog,
   function openAdd() {
     setEditing(null);
     setForm(resetForm());
+    resetIdPhotos();
+    setError('');
+    setSheetOpen(true);
+  }
+
+  // Pré-remplissage depuis une carte chambre : chambre, date du jour, tarif, code Wi-Fi
+  function openAddForRoom(v: Villa) {
+    setEditing(null);
+    setForm({
+      ...resetForm(),
+      villa_id: v.id,
+      arrival_date: todayStr(),
+      departure_date: '',
+      total_price: String(v.default_price || v.price_per_night || ''),
+      amenities: v.wifi_code ? ['wifi'] : [],
+      wifi_code: v.wifi_code ?? '',
+    });
     resetIdPhotos();
     setError('');
     setSheetOpen(true);
@@ -498,6 +516,33 @@ export function ReservationsScreen({ villas, reservations, profile, activityLog,
   }
 
   const hasVillas = villas.length > 0;
+
+  // ---- Vue chambres : état du jour + filtres ----
+  const today = todayStr();
+  const roomOccupancy = useMemo(() => {
+    const map = new Map<string, Reservation>();
+    for (const r of reservations) {
+      if (r.villa_id && r.arrival_date <= today && r.departure_date >= today && r.booking_type !== 'passe_temps') {
+        map.set(r.villa_id, r);
+      }
+      if (r.booking_type === 'passe_temps' && r.arrival_date === today) {
+        map.set(r.villa_id, r);
+      }
+    }
+    return map;
+  }, [reservations, today]);
+
+  const visibleRooms = useMemo(() => {
+    return villas.filter((v) => {
+      if (roomFilter === 'libres') return !roomOccupancy.has(v.id);
+      if (roomFilter === 'clim') return v.room_kind === 'clim';
+      if (roomFilter === 'ventilo') return v.room_kind === 'ventilo';
+      return true;
+    });
+  }, [villas, roomFilter, roomOccupancy]);
+
+  const freeCount = villas.filter((v) => !roomOccupancy.has(v.id)).length;
+  const occupiedCount = villas.length - freeCount;
 
   return (
     <div className="animate-fade-in pb-4">

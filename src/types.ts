@@ -12,6 +12,10 @@ export interface Villa {
   passe_temps_enabled: boolean;
   passe_temps_price: number | null;
   notes: string | null;
+  room_kind: 'clim' | 'ventilo';
+  default_price: number;
+  etablissement: string | null;
+  wifi_code: string | null;
   created_at: string;
 }
 
